@@ -1,0 +1,105 @@
+#pragma once
+
+inline constexpr wchar_t PreviewPlayerScript[] = LR"JS(
+let subtitleTrack;
+
+function setSubtitles(source) {
+    if (subtitleTrack) {
+        subtitleTrack.mode = 'hidden';
+        while (subtitleTrack.cues.length) subtitleTrack.removeCue(subtitleTrack.cues[0]);
+    }
+    if (!source.trim()) {
+        if (subtitleTrack) subtitleTrack.mode = 'disabled';
+        return;
+    }
+
+    const timing = /^(\d{1,3}):(\d{2}):(\d{2})[,.](\d{3})\s+-->\s+(\d{1,3}):(\d{2}):(\d{2})[,.](\d{3})(?:\s|$)/;
+    const seconds = (hours, minutes, seconds, millis) =>
+        Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds) + Number(millis) / 1000;
+    for (const block of source.replace(/\r\n?/g, '\n').trim().split(/\n[ \t]*\n+/)) {
+        const lines = block.split('\n');
+        const timeIndex = /^\d+$/.test(lines[0].trim()) ? 1 : 0;
+        const time = lines[timeIndex]?.trim().match(timing);
+        if (!time || timeIndex + 1 === lines.length) continue;
+        const start = seconds(...time.slice(1, 5));
+        const end = seconds(...time.slice(5, 9));
+        if (end <= start) continue;
+
+        if (!subtitleTrack) {
+            subtitleTrack = player.addTextTrack('subtitles', 'SRT');
+            subtitleTrack.mode = 'hidden';
+        }
+        subtitleTrack.addCue(new VTTCue(start, end, lines.slice(timeIndex + 1).join('\n')));
+    }
+    if (subtitleTrack) subtitleTrack.mode = subtitleTrack.cues.length ? 'showing' : 'disabled';
+}
+
+function seekBy(seconds) {
+    if (!player.seekable.length || !Number.isFinite(player.duration)) return;
+    player.currentTime = Math.max(0, Math.min(player.duration, player.currentTime + seconds));
+}
+
+function togglePlayback() {
+    if (player.paused) player.play().catch(() => {});
+    else player.pause();
+}
+
+function toggleFullscreen() {
+    window.chrome.webview.postMessage('toggle-fullscreen');
+}
+
+fullscreenButton.addEventListener('click', event => {
+    if (event.isTrusted) toggleFullscreen();
+});
+
+videoSurface.addEventListener('click', event => {
+    if (!event.isTrusted) return;
+    togglePlayback();
+    window.chrome.webview.postMessage('focus-player');
+});
+
+player.addEventListener('pointerdown', event => {
+    if (!event.isTrusted) return;
+    if (!nativeInput) player.focus({ preventScroll: true });
+    window.chrome.webview.postMessage('focus-player');
+});
+player.addEventListener('click', event => {
+    if (event.isTrusted) window.chrome.webview.postMessage('focus-player');
+});
+
+document.addEventListener('keydown', event => {
+    const focus = document.activeElement;
+    if ((focus !== player && focus !== videoSurface && focus !== fullscreenButton) ||
+        event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) return;
+    const actions = {
+        ArrowLeft: () => seekBy(-5),
+        ArrowRight: () => seekBy(5),
+        ' ': togglePlayback,
+        Enter: toggleFullscreen,
+    };
+    const action = Object.hasOwn(actions, event.key) ? actions[event.key] : null;
+    if (!action) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat) action();
+}, true);
+
+window.chrome.webview.addEventListener('message', event => {
+    const media = event.data;
+    if (media === 'fullscreen:on' || media === 'fullscreen:off') {
+        const fullscreen = media === 'fullscreen:on';
+        fullscreenButton.textContent = fullscreen ? '退出全屏' : '全屏';
+        fullscreenButton.title = fullscreen ? '退出全屏 (Enter / Esc)' : '全屏 (Enter)';
+        fullscreenButton.setAttribute('aria-pressed', String(fullscreen));
+        return;
+    }
+    const boundary = media.indexOf('\n');
+    player.pause();
+    if (boundary < 0) player.removeAttribute('src');
+    else player.src = media.slice(0, boundary);
+    player.load();
+    setSubtitles(boundary < 0 ? '' : media.slice(boundary + 1));
+    if (boundary >= 0 && autoplay) player.play().catch(() => {});
+});
+window.chrome.webview.postMessage('player-ready');
+)JS";
