@@ -18,6 +18,14 @@ cmd /c build_release.bat
 
 注册只作用于当前 Windows 用户的预览窗格。运行 `.\Register-VideoPreview.ps1 -Uninstall` 可撤销本仓库的注册。初始音量和自动播放选项在 `bin\WebViewVideoPreview.ini` 中设置。
 
+在部分 Windows 桌面环境，预览宿主收不到快捷键。登录后可以启动本仓库构建的键盘转发程序，单击预览画面后再使用快捷键。
+
+```powershell
+Start-Process -FilePath .\bin\PreviewKeyboardRelay.exe -WindowStyle Hidden
+```
+
+该程序使用当前用户的普通桌面权限，只在本扩展的播放器窗口获得焦点时转发播放器快捷键。关闭程序可在任务管理器中结束 `PreviewKeyboardRelay.exe`，注销后也会自动结束。
+
 ## 来源与许可
 
 本项目基于 [Stagnating/webview-video-preview-handler v1.0.2](https://github.com/Stagnating/webview-video-preview-handler/tree/v1.0.2)，沿用 [MIT 许可证](LICENSE)。

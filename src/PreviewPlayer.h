@@ -69,7 +69,8 @@ player.addEventListener('click', event => {
 
 document.addEventListener('keydown', event => {
     const focus = document.activeElement;
-    if ((focus !== player && focus !== videoSurface && focus !== fullscreenButton) ||
+    const playerDocumentHasFocus = focus === document.body || focus === document.documentElement;
+    if ((!playerDocumentHasFocus && focus !== player && focus !== videoSurface && focus !== fullscreenButton) ||
         event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) return;
     const actions = {
         ArrowLeft: () => seekBy(-5),

@@ -1,5 +1,6 @@
 #include "WebViewVideoPreviewHandler.h"
 #include "PreviewPlayer.h"
+#include "PreviewKeyboard.h"
 #include "VideoSubtitles.h"
 #include <commctrl.h>
 #include <shlobj.h>
@@ -24,6 +25,34 @@ using namespace Microsoft::WRL;
 namespace
 {
 constexpr UINT PlayerFullscreenMessage = WM_APP + 1;
+constexpr UINT PlayerFocusMessage = WM_APP + 2;
+
+HWND QueryPreviewFocus(HWND window)
+{
+    GUITHREADINFO input{ sizeof(GUITHREADINFO) };
+    if (GetForegroundWindow() == GetAncestor(window, GA_ROOT) && GetGUIThreadInfo(0, &input)) {
+        return input.hwndFocus;
+    }
+    return ::GetFocus();
+}
+
+bool FocusNativeWindow(HWND window)
+{
+    if (QueryPreviewFocus(window) == window) return true;
+    ::SetFocus(window);
+    if (QueryPreviewFocus(window) == window) return true;
+
+    // Explorer can still be using a different input queue while the preview is being activated.
+    const HWND root = GetAncestor(window, GA_ROOT);
+    if (!root || root != GetForegroundWindow()) return false;
+    const DWORD thread = GetCurrentThreadId();
+    const DWORD rootThread = GetWindowThreadProcessId(root, nullptr);
+    if (!rootThread || rootThread == thread || !AttachThreadInput(thread, rootThread, TRUE)) return false;
+
+    ::SetFocus(window);
+    AttachThreadInput(thread, rootThread, FALSE);
+    return QueryPreviewFocus(window) == window;
+}
 }
 
 WebViewVideoPreviewHandler::~WebViewVideoPreviewHandler()
@@ -83,6 +112,7 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::SetRect(const RECT* prc)
 IFACEMETHODIMP WebViewVideoPreviewHandler::Unload()
 {
     m_spaceKeyHandled = false;
+    m_keyboardRelayUntil = 0;
     m_playerMedia.clear();
     m_av1ResourceUrl.clear();
     m_av1Color = {};
@@ -114,10 +144,9 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::SetFocus()
     const HWND window = m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview;
     if (!window) return S_FALSE;
     if (m_composition) {
-        ::SetFocus(window);
-        return ::GetFocus() == window ? S_OK : S_FALSE;
+        return FocusNativeWindow(window) ? S_OK : S_FALSE;
     }
-    if (!HasPlayerFocus()) ::SetFocus(window);
+    if (!HasPlayerFocus()) FocusNativeWindow(window);
     return m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
 }
 
@@ -131,7 +160,8 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::QueryFocus(HWND* phwnd)
 IFACEMETHODIMP WebViewVideoPreviewHandler::TranslateAccelerator(MSG* pmsg)
 {
     if (!pmsg) return E_POINTER;
-    if (HasPlayerFocus() &&
+    const bool forPlayer = pmsg->hwnd ? IsPlayerWindow(pmsg->hwnd) : HasPlayerFocus();
+    if (forPlayer &&
         HandlePlayerKeyMessage(pmsg->message, static_cast<UINT>(pmsg->wParam), (pmsg->lParam & (1L << 30)) != 0)) {
         return S_OK;
     }
@@ -429,6 +459,9 @@ HRESULT WebViewVideoPreviewHandler::SetPlayerWindow(HWND window)
     }
 
     m_compositionTarget = std::move(target);
+    if (previous && previous != window) RemovePropW(previous, PreviewKeyboard::WindowProperty);
+    SetPropW(window, PreviewKeyboard::WindowProperty, PreviewKeyboard::WindowMarker(window != m_hwndPreview));
+    m_keyboardRelayUntil = 0;
     m_trackingMouse = false;
     return S_OK;
 }
@@ -472,6 +505,7 @@ bool WebViewVideoPreviewHandler::ForwardPlayerMouse(HWND window, UINT message, W
     if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_LBUTTONUP) {
         // WebView2 may focus its input window while processing the click.
         SetFocus();
+        if (message == WM_LBUTTONUP) PostMessageW(window, PlayerFocusMessage, 0, 0);
     }
     return true;
 }
@@ -530,12 +564,31 @@ LRESULT CALLBACK WebViewVideoPreviewHandler::VideoWindowProc(HWND hwnd, UINT mes
         }
         break;
     case WM_KILLFOCUS:
+        self->m_keyboardRelayUntil = 0;
         if (!reinterpret_cast<HWND>(wParam) ||
             !IsChild(hwnd, reinterpret_cast<HWND>(wParam))) self->m_spaceKeyHandled = false;
         break;
+    case PreviewKeyboard::RelayMessage: {
+        if (lParam != PreviewKeyboard::RelayTag || !GetPropW(hwnd, PreviewKeyboard::WindowProperty) ||
+            !self->IsPlayerWindow(hwnd) || GetForegroundWindow() != GetAncestor(hwnd, GA_ROOT) ||
+            QueryPreviewFocus(hwnd) != hwnd || !IsWindowVisible(hwnd)) return 0;
+
+        if (wParam == PreviewKeyboard::KeepAlive) {
+            self->m_keyboardRelayUntil = GetTickCount64() + 800;
+        } else if (PreviewKeyboard::IsShortcut(static_cast<UINT>(wParam)) ||
+                   (wParam == VK_ESCAPE && hwnd == self->m_hwndFullscreen)) {
+            self->RunPlayerKey(static_cast<UINT>(wParam));
+        }
+        return 0;
+    }
     case PlayerFullscreenMessage:
         if (hwnd == self->m_hwndFullscreen) self->RequestExitFullscreen();
         else if (hwnd == self->m_hwndPreview && wParam == VK_RETURN) self->EnterFullscreen();
+        return 0;
+    case PlayerFocusMessage:
+        if (hwnd == (self->m_hwndFullscreen ? self->m_hwndFullscreen : self->m_hwndPreview)) {
+            self->FocusClickedPlayer();
+        }
         return 0;
     case WM_CLOSE:
         if (hwnd == self->m_hwndFullscreen) {
@@ -544,6 +597,7 @@ LRESULT CALLBACK WebViewVideoPreviewHandler::VideoWindowProc(HWND hwnd, UINT mes
         }
         break;
     case WM_NCDESTROY:
+        RemovePropW(hwnd, PreviewKeyboard::WindowProperty);
         if (hwnd == self->m_hwndPreview) self->m_hwndPreview = nullptr;
         if (hwnd == self->m_hwndFullscreen) self->m_hwndFullscreen = nullptr;
         RemoveWindowSubclass(hwnd, VideoWindowProc, id);
@@ -641,48 +695,39 @@ void WebViewVideoPreviewHandler::FocusClickedPlayer()
         return;
     }
 
-    if (m_composition) {
-        SetFocus();
-        return;
-    }
-    if (HasPlayerFocus()) return;
-    SetFocus();
-    if (HasPlayerFocus()) return;
+    if (m_composition || !HasPlayerFocus()) SetFocus();
+}
 
-    // Explorer and the preview surrogate can own separate input queues.
-    const DWORD previewThread = GetCurrentThreadId();
-    const DWORD shellThread = GetWindowThreadProcessId(foreground, nullptr);
-    if (shellThread && shellThread != previewThread && AttachThreadInput(previewThread, shellThread, TRUE)) {
-        ::SetFocus(window);
-        AttachThreadInput(previewThread, shellThread, FALSE);
-        if (!m_composition) m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-    }
+bool WebViewVideoPreviewHandler::IsPlayerWindow(HWND window) const
+{
+    const HWND parent = m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview;
+    return parent && window && (window == parent || IsChild(parent, window));
 }
 
 bool WebViewVideoPreviewHandler::HasPlayerFocus() const
 {
     const HWND parent = m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview;
-    if (!parent) return false;
-    GUITHREADINFO input{ sizeof(GUITHREADINFO) };
-    const bool sameForeground = GetForegroundWindow() == GetAncestor(parent, GA_ROOT);
-    const HWND focus = sameForeground && GetGUIThreadInfo(0, &input) ? input.hwndFocus : ::GetFocus();
-    return parent && focus && (focus == parent || IsChild(parent, focus));
+    return parent && IsPlayerWindow(QueryPreviewFocus(parent));
 }
 
 bool WebViewVideoPreviewHandler::IsPlayerKey(UINT key) const
 {
     if (!m_playerReady || m_filePath.empty()) return false;
     if (key == VK_ESCAPE) return m_hwndFullscreen != nullptr;
-    return (key == VK_LEFT || key == VK_RIGHT || key == VK_SPACE || key == VK_RETURN) &&
+    return PreviewKeyboard::IsShortcut(key) &&
            GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
            GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0;
 }
+
 
 bool WebViewVideoPreviewHandler::HandlePlayerKeyMessage(UINT message, UINT key, bool repeated)
 {
     if (message != WM_KEYDOWN && message != WM_KEYUP && message != WM_CHAR) return false;
     if (message == WM_KEYUP && key == VK_SPACE) m_spaceKeyHandled = false;
     if (!IsPlayerKey(key)) return false;
+
+    // The relay owns the focused player's shortcuts while its keep-alive is current.
+    if (GetTickCount64() < m_keyboardRelayUntil) return message != WM_CHAR || key == VK_SPACE || key == VK_RETURN;
 
     if (message == WM_CHAR) {
         if (key == VK_SPACE && !repeated && !m_spaceKeyHandled) RunPlayerKey(key);
@@ -770,9 +815,9 @@ void WebViewVideoPreviewHandler::ConnectPlayerEvents()
             [this](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
                 COREWEBVIEW2_KEY_EVENT_KIND kind;
                 UINT key = 0;
-                if (FAILED(args->get_KeyEventKind(&kind)) ||
-                    (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP) ||
-                    FAILED(args->get_VirtualKey(&key)) || !IsPlayerKey(key)) {
+                if (FAILED(args->get_KeyEventKind(&kind)) || FAILED(args->get_VirtualKey(&key))) return S_OK;
+                if ((kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP) ||
+                    !IsPlayerKey(key)) {
                     return S_OK;
                 }
                 args->put_Handled(TRUE);

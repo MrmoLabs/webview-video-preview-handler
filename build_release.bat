@@ -44,6 +44,14 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM Build the current-session keyboard relay
+echo Compiling PreviewKeyboardRelay.exe ...
+cl /nologo /EHsc /std:c++17 /utf-8 /DNDEBUG /O2 /W3 /MT /GL ^
+   src\PreviewKeyboardRelay.cpp ^
+   /link /LTCG /OPT:REF /OPT:ICF /RELEASE /SUBSYSTEM:WINDOWS user32.lib ^
+   /OUT:"%OUTPUT%\PreviewKeyboardRelay.exe"
+if errorlevel 1 exit /b 1
+
 REM Copy WebView2Loader.dll to output
 copy /Y "%WEBVIEW2_SDK%\x64\WebView2Loader.dll" "%OUTPUT%\WebView2Loader.dll" >nul
 if errorlevel 1 exit /b 1

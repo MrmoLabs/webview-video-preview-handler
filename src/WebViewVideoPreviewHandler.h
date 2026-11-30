@@ -73,6 +73,7 @@ private:
     bool m_playerReady = false;
     bool m_trackingMouse = false;
     bool m_spaceKeyHandled = false;
+    ULONGLONG m_keyboardRelayUntil = 0;
     std::wstring m_lastDirectory;
     std::wstring m_playerMedia;
     Av1ColorOverride m_av1Color;
@@ -99,6 +100,7 @@ private:
     void LeaveFullscreen(bool restoreFocus);
     void RequestExitFullscreen();
     void FocusClickedPlayer();
+    bool IsPlayerWindow(HWND window) const;
     bool HasPlayerFocus() const;
     bool IsPlayerKey(UINT key) const;
     bool HandlePlayerKeyMessage(UINT message, UINT key, bool repeated);
