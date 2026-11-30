@@ -8,6 +8,7 @@
 #include <wrl/event.h>
 #include <WebView2.h>
 #include <string>
+#include "Av1PreviewCompatibility.h"
 
 // {8EBA39E2-E4AE-4C0D-9C3B-5F1D8A7E2B4C}
 DEFINE_GUID(CLSID_WebViewVideoPreviewHandler,
@@ -74,6 +75,10 @@ private:
     bool m_spaceKeyHandled = false;
     std::wstring m_lastDirectory;
     std::wstring m_playerMedia;
+    Av1ColorOverride m_av1Color;
+    std::wstring m_av1ResourceUrl;
+    uint64_t m_av1ResourceSequence = 0;
+    bool m_av1RequestsIntercepted = false;
 
     // --- Settings (loaded from INI on cold start) ---
     int  m_volume = 50;

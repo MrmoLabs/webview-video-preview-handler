@@ -84,6 +84,8 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::Unload()
 {
     m_spaceKeyHandled = false;
     m_playerMedia.clear();
+    m_av1ResourceUrl.clear();
+    m_av1Color = {};
     if (m_controller) {
         if (m_hwndFullscreen) {
             m_webView->ExecuteScript(L"if (document.fullscreenElement) document.exitFullscreen();", nullptr);
@@ -328,7 +330,12 @@ void WebViewVideoPreviewHandler::LoadVideoIntoWebView()
             CreateFallbackWindow(L"Filename contains invalid characters.");
             return;
         }
-        m_playerMedia = L"http://preview.local/" + encodedFilename + L"\n";
+        m_av1Color = m_av1RequestsIntercepted ? FindAv1ColorOverride(path) : Av1ColorOverride{};
+        m_av1ResourceUrl.clear();
+        if (!m_av1Color.primariesOffsets.empty()) {
+            m_av1ResourceUrl = L"http://preview-av1.local/" + std::to_wstring(++m_av1ResourceSequence) + L".mp4";
+        }
+        m_playerMedia = (m_av1ResourceUrl.empty() ? L"http://preview.local/" + encodedFilename : m_av1ResourceUrl) + L"\n";
         m_playerMedia += ReadVideoSubtitle(FindVideoSubtitle(path));
         const bool sameFolder = directory == m_lastDirectory;
 
@@ -707,6 +714,22 @@ void WebViewVideoPreviewHandler::RunPlayerKey(UINT key)
 void WebViewVideoPreviewHandler::ConnectPlayerEvents()
 {
     EventRegistrationToken token{};
+    m_av1RequestsIntercepted = false;
+    if (SUCCEEDED(m_webView->AddWebResourceRequestedFilter(L"http://preview-av1.local/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL))) {
+        m_av1RequestsIntercepted = SUCCEEDED(m_webView->add_WebResourceRequested(
+            Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+                [this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                    ComPtr<ICoreWebView2WebResourceRequest> request;
+                    if (FAILED(args->get_Request(&request))) return E_FAIL;
+                    LPWSTR url = nullptr;
+                    const HRESULT result = request->get_Uri(&url);
+                    const bool forCurrentFile = SUCCEEDED(result) && url && m_av1ResourceUrl == url;
+                    CoTaskMemFree(url);
+                    return ServeAv1PreviewResource(m_env.Get(), args,
+                        forCurrentFile ? std::filesystem::path(m_filePath) : std::filesystem::path{}, m_av1Color);
+                }).Get(), &token));
+    }
+
     m_webView->add_WebMessageReceived(
         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
             [this](ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
