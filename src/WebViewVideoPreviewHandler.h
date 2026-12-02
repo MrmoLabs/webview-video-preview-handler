@@ -8,6 +8,7 @@
 #include <wrl/event.h>
 #include <WebView2.h>
 #include <string>
+#include <memory>
 #include "Av1PreviewCompatibility.h"
 
 // {8EBA39E2-E4AE-4C0D-9C3B-5F1D8A7E2B4C}
@@ -15,6 +16,8 @@ DEFINE_GUID(CLSID_WebViewVideoPreviewHandler,
     0x8EBA39E2, 0xE4AE, 0x4C0D, 0x9C, 0x3B, 0x5F, 0x1D, 0x8A, 0x7E, 0x2B, 0x4C);
 
 using namespace Microsoft::WRL;
+
+class NativePreviewPlayer;
 
 class DECLSPEC_UUID("8EBA39E2-E4AE-4C0D-9C3B-5F1D8A7E2B4C")
 WebViewVideoPreviewHandler
@@ -26,7 +29,7 @@ WebViewVideoPreviewHandler
           IObjectWithSite>
 {
 public:
-    WebViewVideoPreviewHandler() = default;
+    WebViewVideoPreviewHandler();
     ~WebViewVideoPreviewHandler() override;
 
     // IInitializeWithFile
@@ -76,6 +79,9 @@ private:
     ULONGLONG m_keyboardRelayUntil = 0;
     std::wstring m_lastDirectory;
     std::wstring m_playerMedia;
+    std::wstring m_unsupportedMessage;
+    uint64_t m_mediaSequence = 0;
+    std::unique_ptr<NativePreviewPlayer> m_nativePlayer;
     Av1ColorOverride m_av1Color;
     std::wstring m_av1ResourceUrl;
     uint64_t m_av1ResourceSequence = 0;
@@ -94,6 +100,8 @@ private:
     HRESULT StartPlayer(ICoreWebView2Controller* controller);
     void ResetComposition();
     HRESULT SetPlayerWindow(HWND window);
+    void MarkPlayerKeyboardWindow(HWND window, HWND previous);
+    void StartNativeFallback();
     bool ForwardPlayerMouse(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     void ResizePlayer();
     void EnterFullscreen();

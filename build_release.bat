@@ -33,9 +33,9 @@ REM Compile and link
 echo Compiling WebViewVideoPreview.dll ...
 cl /nologo /EHsc /std:c++17 /utf-8 /DNDEBUG /O2 /W3 /MT /GL ^
    /I"%WEBVIEW2_SDK%\include" ^
-   src\Av1PreviewCompatibility.cpp src\dllmain.cpp src\VideoSubtitles.cpp src\WebViewVideoPreviewHandler.cpp ^
+   src\Av1PreviewCompatibility.cpp src\NativePreviewPlayer.cpp src\dllmain.cpp src\VideoSubtitles.cpp src\WebViewVideoPreviewHandler.cpp ^
    /link /DEF:src\WebViewVideoPreview.def /LTCG /OPT:REF /OPT:ICF /RELEASE ^
-   shlwapi.lib ole32.lib user32.lib uuid.lib shell32.lib oleaut32.lib advapi32.lib gdi32.lib runtimeobject.lib ^
+   shlwapi.lib ole32.lib user32.lib uuid.lib shell32.lib oleaut32.lib advapi32.lib gdi32.lib runtimeobject.lib mfplat.lib mfuuid.lib ^
    "%WEBVIEW2_SDK%\x64\WebView2Loader.dll.lib" ^
    /OUT:"%OUTPUT%\WebViewVideoPreview.dll" /DLL
 

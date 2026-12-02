@@ -2,6 +2,12 @@
 
 inline constexpr wchar_t PreviewPlayerScript[] = LR"JS(
 let subtitleTrack;
+let mediaId = '';
+player.addEventListener('error', () => {
+    if (mediaId && player.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) {
+        window.chrome.webview.postMessage('media-unsupported:' + mediaId);
+    }
+});
 
 function setSubtitles(source) {
     if (subtitleTrack) {
@@ -95,12 +101,14 @@ window.chrome.webview.addEventListener('message', event => {
         return;
     }
     const boundary = media.indexOf('\n');
+    const subtitleStart = boundary < 0 ? -1 : media.indexOf('\n', boundary + 1);
+    mediaId = subtitleStart < 0 ? '' : media.slice(boundary + 1, subtitleStart);
     player.pause();
-    if (boundary < 0) player.removeAttribute('src');
+    if (!mediaId) player.removeAttribute('src');
     else player.src = media.slice(0, boundary);
     player.load();
-    setSubtitles(boundary < 0 ? '' : media.slice(boundary + 1));
-    if (boundary >= 0 && autoplay) player.play().catch(() => {});
+    setSubtitles(mediaId ? media.slice(subtitleStart + 1) : '');
+    if (mediaId && autoplay) player.play().catch(() => {});
 });
 window.chrome.webview.postMessage('player-ready');
 )JS";

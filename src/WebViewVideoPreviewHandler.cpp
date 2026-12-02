@@ -1,6 +1,7 @@
 #include "WebViewVideoPreviewHandler.h"
 #include "PreviewPlayer.h"
 #include "PreviewKeyboard.h"
+#include "NativePreviewPlayer.h"
 #include "VideoSubtitles.h"
 #include <commctrl.h>
 #include <shlobj.h>
@@ -55,8 +56,11 @@ bool FocusNativeWindow(HWND window)
 }
 }
 
+WebViewVideoPreviewHandler::WebViewVideoPreviewHandler() = default;
+
 WebViewVideoPreviewHandler::~WebViewVideoPreviewHandler()
 {
+    m_nativePlayer.reset();
     ResetComposition();
     if (m_controller) m_controller->Close();
     if (m_hwndFullscreen) DestroyWindow(m_hwndFullscreen);
@@ -114,11 +118,12 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::Unload()
     m_spaceKeyHandled = false;
     m_keyboardRelayUntil = 0;
     m_playerMedia.clear();
+    m_unsupportedMessage.clear();
     m_av1ResourceUrl.clear();
     m_av1Color = {};
     if (m_controller) {
         if (m_hwndFullscreen) {
-            m_webView->ExecuteScript(L"if (document.fullscreenElement) document.exitFullscreen();", nullptr);
+            if (!m_nativePlayer) m_webView->ExecuteScript(L"if (document.fullscreenElement) document.exitFullscreen();", nullptr);
             LeaveFullscreen(false);
         }
         // Pause video and stop any network activity
@@ -126,6 +131,7 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::Unload()
         // Hide but keep alive for reuse on next DoPreview
         if (m_controller) m_controller->put_IsVisible(FALSE);
     }
+    m_nativePlayer.reset();
     if (m_hwndPreview) ShowWindow(m_hwndPreview, SW_HIDE);
 
     if (m_hwndFallback) {
@@ -143,7 +149,7 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::SetFocus()
     if (!m_controller || m_filePath.empty()) return S_FALSE;
     const HWND window = m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview;
     if (!window) return S_FALSE;
-    if (m_composition) {
+    if (m_composition || m_nativePlayer) {
         return FocusNativeWindow(window) ? S_OK : S_FALSE;
     }
     if (!HasPlayerFocus()) FocusNativeWindow(window);
@@ -213,6 +219,7 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::DoPreview()
 
     // FAST PATH: WebView already exists from a previous preview. Reparent, remap, reload.
     if (m_webView) {
+        m_nativePlayer.reset();
         if (FAILED(SetPlayerWindow(m_hwndPreview))) return E_FAIL;
         ResizePlayer();
         LoadVideoIntoWebView();
@@ -365,8 +372,10 @@ void WebViewVideoPreviewHandler::LoadVideoIntoWebView()
         if (!m_av1Color.primariesOffsets.empty()) {
             m_av1ResourceUrl = L"http://preview-av1.local/" + std::to_wstring(++m_av1ResourceSequence) + L".mp4";
         }
-        m_playerMedia = (m_av1ResourceUrl.empty() ? L"http://preview.local/" + encodedFilename : m_av1ResourceUrl) + L"\n";
-        m_playerMedia += ReadVideoSubtitle(FindVideoSubtitle(path));
+        const auto mediaId = std::to_wstring(++m_mediaSequence);
+        m_unsupportedMessage = L"media-unsupported:" + mediaId;
+        m_playerMedia = (m_av1ResourceUrl.empty() ? L"http://preview.local/" + encodedFilename : m_av1ResourceUrl) +
+                        L"\n" + mediaId + L"\n" + ReadVideoSubtitle(FindVideoSubtitle(path));
         const bool sameFolder = directory == m_lastDirectory;
 
         if (!sameFolder) {
@@ -436,6 +445,12 @@ void WebViewVideoPreviewHandler::ResetComposition()
 
 HRESULT WebViewVideoPreviewHandler::SetPlayerWindow(HWND window)
 {
+    if (m_nativePlayer) {
+        const HWND previous = GetParent(m_nativePlayer->Window());
+        if (!m_nativePlayer->Attach(window)) return E_FAIL;
+        MarkPlayerKeyboardWindow(window, previous);
+        return S_OK;
+    }
     if (!m_composition) return m_controller->put_ParentWindow(window);
 
     HWND previous = nullptr;
@@ -459,16 +474,44 @@ HRESULT WebViewVideoPreviewHandler::SetPlayerWindow(HWND window)
     }
 
     m_compositionTarget = std::move(target);
-    if (previous && previous != window) RemovePropW(previous, PreviewKeyboard::WindowProperty);
-    SetPropW(window, PreviewKeyboard::WindowProperty, PreviewKeyboard::WindowMarker(window != m_hwndPreview));
-    m_keyboardRelayUntil = 0;
+    MarkPlayerKeyboardWindow(window, previous);
     m_trackingMouse = false;
     return S_OK;
 }
 
+void WebViewVideoPreviewHandler::MarkPlayerKeyboardWindow(HWND window, HWND previous)
+{
+    if (previous && previous != window) RemovePropW(previous, PreviewKeyboard::WindowProperty);
+    SetPropW(window, PreviewKeyboard::WindowProperty, PreviewKeyboard::WindowMarker(window != m_hwndPreview));
+    m_keyboardRelayUntil = 0;
+}
+
+void WebViewVideoPreviewHandler::StartNativeFallback()
+{
+    m_unsupportedMessage.clear();
+    const HWND parent = m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview;
+    if (!parent || m_filePath.empty() || m_nativePlayer || !m_controller) return;
+
+    auto native = std::make_unique<NativePreviewPlayer>();
+    const auto file = m_filePath;
+    if (!native->Open(parent, file, m_volume / 100.0, m_autoplay) || file != m_filePath ||
+        parent != (m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview)) return;
+    m_nativePlayer = std::move(native);
+    m_controller->put_IsVisible(FALSE);
+    // The composition target sits above child HWNDs. Detach it before showing the native controls.
+    if (m_compositionTarget) {
+        m_compositionTarget->SetRoot(nullptr);
+        m_compositionDevice->Commit();
+        m_compositionTarget.Reset();
+    }
+    if (m_playerReady) m_webView->PostWebMessageAsString(L"");
+    MarkPlayerKeyboardWindow(parent, nullptr);
+    ResizePlayer();
+}
+
 bool WebViewVideoPreviewHandler::ForwardPlayerMouse(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
-    if (!m_composition || window != (m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview)) return false;
+    if (!m_composition || m_nativePlayer || window != (m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview)) return false;
 
     POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
     UINT mouseData = 0;
@@ -529,10 +572,10 @@ LRESULT CALLBACK WebViewVideoPreviewHandler::VideoWindowProc(HWND hwnd, UINT mes
     case WM_MOUSEACTIVATE:
         return MA_ACTIVATE;
     case WM_NCHITTEST:
-        if (self->m_composition) return HTCLIENT;
+        if (self->m_composition || self->m_nativePlayer) return HTCLIENT;
         break;
     case WM_SETCURSOR:
-        if (self->m_composition && LOWORD(lParam) == HTCLIENT) {
+        if (self->m_composition && !self->m_nativePlayer && LOWORD(lParam) == HTCLIENT) {
             HCURSOR cursor = nullptr;
             if (SUCCEEDED(self->m_composition->get_Cursor(&cursor)) && cursor) {
                 SetCursor(cursor);
@@ -581,6 +624,14 @@ LRESULT CALLBACK WebViewVideoPreviewHandler::VideoWindowProc(HWND hwnd, UINT mes
         }
         return 0;
     }
+    case NativePreviewPlayer::ActionMessage:
+        if (self->m_nativePlayer && self->m_nativePlayer->Window() == reinterpret_cast<HWND>(lParam) &&
+            hwnd == (self->m_hwndFullscreen ? self->m_hwndFullscreen : self->m_hwndPreview) &&
+            GetForegroundWindow() == GetAncestor(hwnd, GA_ROOT)) {
+            self->SetFocus();
+            if (wParam == VK_RETURN) self->RunPlayerKey(VK_RETURN);
+        }
+        return 0;
     case PlayerFullscreenMessage:
         if (hwnd == self->m_hwndFullscreen) self->RequestExitFullscreen();
         else if (hwnd == self->m_hwndPreview && wParam == VK_RETURN) self->EnterFullscreen();
@@ -608,6 +659,10 @@ LRESULT CALLBACK WebViewVideoPreviewHandler::VideoWindowProc(HWND hwnd, UINT mes
 
 void WebViewVideoPreviewHandler::ResizePlayer()
 {
+    if (m_nativePlayer) {
+        m_nativePlayer->Resize(m_hwndFullscreen != nullptr);
+        return;
+    }
     const HWND parent = m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview;
     RECT bounds{};
     if (m_controller && parent && GetClientRect(parent, &bounds)) {
@@ -645,7 +700,7 @@ void WebViewVideoPreviewHandler::EnterFullscreen()
     ShowWindow(window, SW_SHOW);
     SetForegroundWindow(window);
     SetFocus();
-    if (m_playerReady) m_webView->PostWebMessageAsString(L"fullscreen:on");
+    if (!m_nativePlayer && m_playerReady) m_webView->PostWebMessageAsString(L"fullscreen:on");
 }
 
 void WebViewVideoPreviewHandler::LeaveFullscreen(bool restoreFocus)
@@ -657,8 +712,9 @@ void WebViewVideoPreviewHandler::LeaveFullscreen(bool restoreFocus)
     m_hwndFullscreen = nullptr;
     if (m_controller && m_hwndPreview && SUCCEEDED(SetPlayerWindow(m_hwndPreview))) {
         ResizePlayer();
-        if (m_playerReady) m_webView->PostWebMessageAsString(L"fullscreen:off");
+        if (!m_nativePlayer && m_playerReady) m_webView->PostWebMessageAsString(L"fullscreen:off");
     } else if (m_controller) {
+        m_nativePlayer.reset();
         ResetComposition();
         m_controller->Close();
         m_controller.Reset();
@@ -676,7 +732,7 @@ void WebViewVideoPreviewHandler::LeaveFullscreen(bool restoreFocus)
 
 void WebViewVideoPreviewHandler::RequestExitFullscreen()
 {
-    if (m_webView) {
+    if (!m_nativePlayer && m_webView) {
         m_webView->ExecuteScript(L"if (document.fullscreenElement) document.exitFullscreen();", nullptr);
     }
     LeaveFullscreen(true);
@@ -712,8 +768,9 @@ bool WebViewVideoPreviewHandler::HasPlayerFocus() const
 
 bool WebViewVideoPreviewHandler::IsPlayerKey(UINT key) const
 {
-    if (!m_playerReady || m_filePath.empty()) return false;
+    if (m_filePath.empty()) return false;
     if (key == VK_ESCAPE) return m_hwndFullscreen != nullptr;
+    if (m_nativePlayer ? !m_nativePlayer->IsReady() : !m_playerReady) return false;
     return PreviewKeyboard::IsShortcut(key) &&
            GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
            GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0;
@@ -744,7 +801,19 @@ bool WebViewVideoPreviewHandler::HandlePlayerKeyMessage(UINT message, UINT key, 
 
 void WebViewVideoPreviewHandler::RunPlayerKey(UINT key)
 {
-    if (!m_webView || !m_playerReady || m_filePath.empty()) return;
+    if (m_filePath.empty()) return;
+    if (m_nativePlayer) {
+        if (key == VK_LEFT || key == VK_RIGHT) {
+            m_nativePlayer->SeekBy(key == VK_LEFT ? -5.0 : 5.0);
+            return;
+        }
+        if (key == VK_SPACE) {
+            m_nativePlayer->TogglePlayback();
+            return;
+        }
+    } else if (!m_webView || !m_playerReady) {
+        return;
+    }
     switch (key) {
     case VK_LEFT: m_webView->ExecuteScript(L"seekBy(-5)", nullptr); break;
     case VK_RIGHT: m_webView->ExecuteScript(L"seekBy(5)", nullptr); break;
@@ -791,8 +860,10 @@ void WebViewVideoPreviewHandler::ConnectPlayerEvents()
                         sender->PostWebMessageAsString(m_playerMedia.c_str());
                     } else if (wcscmp(message, L"focus-player") == 0) {
                         FocusClickedPlayer();
-                    } else if (wcscmp(message, L"toggle-fullscreen") == 0) {
+                    } else if (!m_nativePlayer && wcscmp(message, L"toggle-fullscreen") == 0) {
                         RunPlayerKey(VK_RETURN);
+                    } else if (!m_unsupportedMessage.empty() && m_unsupportedMessage == message) {
+                        StartNativeFallback();
                     }
                 }
                 CoTaskMemFree(message);
