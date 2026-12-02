@@ -1,6 +1,5 @@
 #include "WebViewVideoPreviewHandler.h"
 #include "PreviewPlayer.h"
-#include "PreviewKeyboard.h"
 #include "NativePreviewPlayer.h"
 #include "VideoSubtitles.h"
 #include <commctrl.h>
@@ -117,6 +116,7 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::Unload()
 {
     m_spaceKeyHandled = false;
     m_keyboardRelayUntil = 0;
+    ResetSeekKeys();
     m_playerMedia.clear();
     m_unsupportedMessage.clear();
     m_av1ResourceUrl.clear();
@@ -357,6 +357,7 @@ HRESULT WebViewVideoPreviewHandler::StartPlayer(ICoreWebView2Controller* control
 void WebViewVideoPreviewHandler::LoadVideoIntoWebView()
 {
     if (!m_webView) return;
+    ResetSeekKeys();
 
     try {
         std::filesystem::path path(m_filePath);
@@ -413,7 +414,11 @@ void WebViewVideoPreviewHandler::LoadVideoIntoWebView()
             L"const fullscreenButton = document.getElementById('fullscreen'); const nativeInput = " +
             std::wstring(m_composition ? L"true" : L"false") + L"; const autoplay = " +
             std::wstring(m_autoplay ? L"true" : L"false") + L"; player.volume = " +
-            std::to_wstring(m_volume) + L" / 100;" + PreviewPlayerScript + L"</script></body></html>";
+            std::to_wstring(m_volume) + L" / 100; const seekStepSeconds = " +
+            std::to_wstring(PreviewKeyboard::SeekStepSeconds) + L"; const seekRepeatSeconds = " +
+            std::to_wstring(PreviewKeyboard::SeekRepeatSeconds) + L"; const seekHoldDelay = " +
+            std::to_wstring(PreviewKeyboard::SeekHoldDelayMs) + L"; const seekRepeatInterval = " +
+            std::to_wstring(PreviewKeyboard::SeekRepeatIntervalMs) + L";" + PreviewPlayerScript + L"</script></body></html>";
         m_webView->NavigateToString(htmlPayload.c_str());
     } catch (...) {
         CreateFallbackWindow(L"Error loading file path.");
@@ -484,6 +489,7 @@ void WebViewVideoPreviewHandler::MarkPlayerKeyboardWindow(HWND window, HWND prev
     if (previous && previous != window) RemovePropW(previous, PreviewKeyboard::WindowProperty);
     SetPropW(window, PreviewKeyboard::WindowProperty, PreviewKeyboard::WindowMarker(window != m_hwndPreview));
     m_keyboardRelayUntil = 0;
+    ResetSeekKeys();
 }
 
 void WebViewVideoPreviewHandler::StartNativeFallback()
@@ -608,19 +614,35 @@ LRESULT CALLBACK WebViewVideoPreviewHandler::VideoWindowProc(HWND hwnd, UINT mes
         break;
     case WM_KILLFOCUS:
         self->m_keyboardRelayUntil = 0;
+        self->ResetSeekKeys();
         if (!reinterpret_cast<HWND>(wParam) ||
             !IsChild(hwnd, reinterpret_cast<HWND>(wParam))) self->m_spaceKeyHandled = false;
         break;
     case PreviewKeyboard::RelayMessage: {
-        if (lParam != PreviewKeyboard::RelayTag || !GetPropW(hwnd, PreviewKeyboard::WindowProperty) ||
+        const bool repeated = lParam == PreviewKeyboard::RelayRepeatTag;
+        if ((!repeated && lParam != PreviewKeyboard::RelayTag) || !GetPropW(hwnd, PreviewKeyboard::WindowProperty) ||
             !self->IsPlayerWindow(hwnd) || GetForegroundWindow() != GetAncestor(hwnd, GA_ROOT) ||
             QueryPreviewFocus(hwnd) != hwnd || !IsWindowVisible(hwnd)) return 0;
 
-        if (wParam == PreviewKeyboard::KeepAlive) {
-            self->m_keyboardRelayUntil = GetTickCount64() + 800;
-        } else if (PreviewKeyboard::IsShortcut(static_cast<UINT>(wParam)) ||
-                   (wParam == VK_ESCAPE && hwnd == self->m_hwndFullscreen)) {
-            self->RunPlayerKey(static_cast<UINT>(wParam));
+        const auto now = GetTickCount64();
+        const UINT key = static_cast<UINT>(wParam);
+        // Allow normal scheduling jitter, but collapse any repeats that queued while the UI was busy.
+        constexpr auto repeatGuard = PreviewKeyboard::SeekRepeatIntervalMs * 3 / 4;
+        if (repeated) {
+            if (PreviewKeyboard::IsSeekKey(key) && key == self->m_relaySeekKey &&
+                now < self->m_keyboardRelayUntil && now >= self->m_relayRepeatAfter) {
+                self->m_relayRepeatAfter = now + repeatGuard;
+                self->RunPlayerKey(key, true);
+            }
+        } else if (wParam == PreviewKeyboard::KeepAlive) {
+            if (now >= self->m_keyboardRelayUntil) self->ResetSeekKeys();
+            self->m_keyboardRelayUntil = now + 800;
+        } else if (PreviewKeyboard::IsShortcut(key) || (key == VK_ESCAPE && hwnd == self->m_hwndFullscreen)) {
+            if (PreviewKeyboard::IsSeekKey(key)) {
+                self->m_relaySeekKey = key;
+                self->m_relayRepeatAfter = now + repeatGuard;
+            }
+            self->RunPlayerKey(key);
         }
         return 0;
     }
@@ -777,14 +799,39 @@ bool WebViewVideoPreviewHandler::IsPlayerKey(UINT key) const
 }
 
 
+void WebViewVideoPreviewHandler::ResetSeekKeys()
+{
+    m_seekRepeat.Release();
+    m_relaySeekKey = 0;
+    m_relayRepeatAfter = 0;
+}
+
 bool WebViewVideoPreviewHandler::HandlePlayerKeyMessage(UINT message, UINT key, bool repeated)
 {
     if (message != WM_KEYDOWN && message != WM_KEYUP && message != WM_CHAR) return false;
-    if (message == WM_KEYUP && key == VK_SPACE) m_spaceKeyHandled = false;
-    if (!IsPlayerKey(key)) return false;
+    const bool seekKey = PreviewKeyboard::IsSeekKey(key);
+    if (message == WM_KEYUP) {
+        if (key == VK_SPACE) m_spaceKeyHandled = false;
+        if (seekKey) m_seekRepeat.Release(key);
+    }
+    if (!IsPlayerKey(key)) {
+        if (seekKey && message == WM_KEYDOWN) m_seekRepeat.Release();
+        return false;
+    }
 
     // The relay owns the focused player's shortcuts while its keep-alive is current.
-    if (GetTickCount64() < m_keyboardRelayUntil) return message != WM_CHAR || key == VK_SPACE || key == VK_RETURN;
+    const auto now = GetTickCount64();
+    if (now < m_keyboardRelayUntil) return message != WM_CHAR || key == VK_SPACE || key == VK_RETURN;
+
+    if (seekKey && message == WM_KEYDOWN) {
+        if (!repeated) {
+            m_seekRepeat.Press(key, now);
+            RunPlayerKey(key);
+        } else if (m_seekRepeat.Due(key, now) && HasPlayerFocus()) {
+            RunPlayerKey(key, true);
+        }
+        return true;
+    }
 
     if (message == WM_CHAR) {
         if (key == VK_SPACE && !repeated && !m_spaceKeyHandled) RunPlayerKey(key);
@@ -799,24 +846,25 @@ bool WebViewVideoPreviewHandler::HandlePlayerKeyMessage(UINT message, UINT key, 
     return true;
 }
 
-void WebViewVideoPreviewHandler::RunPlayerKey(UINT key)
+void WebViewVideoPreviewHandler::RunPlayerKey(UINT key, bool repeated)
 {
-    if (m_filePath.empty()) return;
-    if (m_nativePlayer) {
-        if (key == VK_LEFT || key == VK_RIGHT) {
-            m_nativePlayer->SeekBy(key == VK_LEFT ? -5.0 : 5.0);
-            return;
+    if (m_filePath.empty() || (!m_nativePlayer && (!m_webView || !m_playerReady))) return;
+    if (PreviewKeyboard::IsSeekKey(key)) {
+        const int step = repeated ? PreviewKeyboard::SeekRepeatSeconds : PreviewKeyboard::SeekStepSeconds;
+        const int seconds = key == VK_LEFT ? -step : step;
+        if (m_nativePlayer) {
+            m_nativePlayer->SeekBy(seconds);
+        } else {
+            const auto script = L"seekBy(" + std::to_wstring(seconds) + L")";
+            m_webView->ExecuteScript(script.c_str(), nullptr);
         }
-        if (key == VK_SPACE) {
-            m_nativePlayer->TogglePlayback();
-            return;
-        }
-    } else if (!m_webView || !m_playerReady) {
+        return;
+    }
+    if (key == VK_SPACE && m_nativePlayer) {
+        m_nativePlayer->TogglePlayback();
         return;
     }
     switch (key) {
-    case VK_LEFT: m_webView->ExecuteScript(L"seekBy(-5)", nullptr); break;
-    case VK_RIGHT: m_webView->ExecuteScript(L"seekBy(5)", nullptr); break;
     case VK_SPACE: m_webView->ExecuteScript(L"togglePlayback()", nullptr); break;
     case VK_RETURN:
     case VK_ESCAPE:

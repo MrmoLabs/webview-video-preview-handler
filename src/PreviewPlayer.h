@@ -3,6 +3,8 @@
 inline constexpr wchar_t PreviewPlayerScript[] = LR"JS(
 let subtitleTrack;
 let mediaId = '';
+let heldSeekKey = '';
+let nextSeekRepeat = 0;
 player.addEventListener('error', () => {
     if (mediaId && player.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) {
         window.chrome.webview.postMessage('media-unsupported:' + mediaId);
@@ -42,7 +44,9 @@ function setSubtitles(source) {
 
 function seekBy(seconds) {
     if (!player.seekable.length || !Number.isFinite(player.duration)) return;
-    player.currentTime = Math.max(0, Math.min(player.duration, player.currentTime + seconds));
+    const position = player.currentTime;
+    const target = Math.max(0, Math.min(player.duration, position + seconds));
+    if (target !== position) player.currentTime = target;
 }
 
 function togglePlayback() {
@@ -77,10 +81,26 @@ document.addEventListener('keydown', event => {
     const focus = document.activeElement;
     const playerDocumentHasFocus = focus === document.body || focus === document.documentElement;
     if ((!playerDocumentHasFocus && focus !== player && focus !== videoSurface && focus !== fullscreenButton) ||
-        event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) return;
+        event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) {
+        heldSeekKey = '';
+        return;
+    }
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const now = performance.now();
+        const direction = event.key === 'ArrowLeft' ? -1 : 1;
+        if (!event.repeat) {
+            heldSeekKey = event.key;
+            nextSeekRepeat = now + seekHoldDelay;
+            seekBy(direction * seekStepSeconds);
+        } else if (heldSeekKey === event.key && now >= nextSeekRepeat) {
+            nextSeekRepeat = now + seekRepeatInterval;
+            seekBy(direction * seekRepeatSeconds);
+        }
+        return;
+    }
     const actions = {
-        ArrowLeft: () => seekBy(-5),
-        ArrowRight: () => seekBy(5),
         ' ': togglePlayback,
         Enter: toggleFullscreen,
     };
@@ -90,6 +110,10 @@ document.addEventListener('keydown', event => {
     event.stopImmediatePropagation();
     if (!event.repeat) action();
 }, true);
+document.addEventListener('keyup', event => {
+    if (event.key === heldSeekKey) heldSeekKey = '';
+}, true);
+window.addEventListener('blur', () => { heldSeekKey = ''; });
 
 window.chrome.webview.addEventListener('message', event => {
     const media = event.data;
@@ -100,6 +124,7 @@ window.chrome.webview.addEventListener('message', event => {
         fullscreenButton.setAttribute('aria-pressed', String(fullscreen));
         return;
     }
+    heldSeekKey = '';
     const boundary = media.indexOf('\n');
     const subtitleStart = boundary < 0 ? -1 : media.indexOf('\n', boundary + 1);
     mediaId = subtitleStart < 0 ? '' : media.slice(boundary + 1, subtitleStart);

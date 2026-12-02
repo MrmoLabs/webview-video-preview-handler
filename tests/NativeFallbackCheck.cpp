@@ -1,4 +1,5 @@
 #include <windows.h>
+#include "../src/PreviewKeyboard.h"
 #include <commctrl.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
@@ -18,6 +19,24 @@ void Check(bool condition, const char* description)
 {
     if (!condition) throw std::runtime_error(description);
     std::cout << "PASS: " << description << '\n';
+}
+
+void CheckSeekTiming()
+{
+    using namespace PreviewKeyboard;
+    SeekRepeat repeat;
+    repeat.Press(VK_RIGHT, 100);
+    Check(!repeat.Due(VK_RIGHT, 100 + SeekHoldDelayMs - 1) &&
+          repeat.Due(VK_RIGHT, 100 + SeekHoldDelayMs), "short presses never trigger repeated seeking");
+    Check(!repeat.Due(VK_RIGHT, 100 + SeekHoldDelayMs + SeekRepeatIntervalMs - 1) &&
+          repeat.Due(VK_RIGHT, 100 + SeekHoldDelayMs + SeekRepeatIntervalMs), "held seeking has a bounded cadence");
+    repeat.Release(VK_RIGHT);
+    Check(!repeat.Due(VK_RIGHT, 5000), "releasing the arrow stops repeat");
+    repeat.Press(VK_LEFT, 5000);
+    Check(!repeat.Due(VK_RIGHT, 6000) && repeat.Due(VK_LEFT, 6000),
+          "the current direction owns repeat");
+    repeat.Release();
+    Check(!repeat.Due(VK_LEFT, 7000), "losing the target stops repeat");
 }
 
 template<class Predicate>
@@ -105,6 +124,7 @@ int wmain(int argc, wchar_t** argv)
     ComPtr<IPreviewHandler> preview;
     int result = 1;
     try {
+        CheckSeekTiming();
         using GetFactory = HRESULT (STDAPICALLTYPE*)(REFCLSID, REFIID, LPVOID*);
         const auto create = dll ? reinterpret_cast<GetFactory>(GetProcAddress(dll, "DllGetClassObject")) : nullptr;
         ComPtr<IClassFactory> factory;
@@ -157,6 +177,40 @@ int wmain(int argc, wchar_t** argv)
               "Right advances native playback");
         Check(Key(preview.Get(), pane, VK_LEFT) && WaitFor([&] { return SendMessageW(timeline, TBM_GETPOS, 0, 0) < before + 5; }),
               "Left rewinds native playback");
+        ::SetFocus(pane);
+        Check(::GetFocus() == pane, "focus the preview for hold input");
+        const auto start = SendMessageW(timeline, TBM_GETPOS, 0, 0);
+        SendMessageW(pane, WM_KEYDOWN, VK_RIGHT, 1);
+        Check(WaitFor([&] { return SendMessageW(timeline, TBM_GETPOS, 0, 0) > start + 5; }),
+              "the first press still seeks");
+        const auto first = SendMessageW(timeline, TBM_GETPOS, 0, 0);
+        constexpr LPARAM repeatedKeyDown = 1 | (1L << 30);
+        WaitFor([&] {
+            SendMessageW(pane, WM_KEYDOWN, VK_RIGHT, repeatedKeyDown);
+            return false;
+        }, 1050);
+        SendMessageW(pane, WM_KEYUP, VK_RIGHT, 1);
+        WaitFor([] { return false; }, 300);
+        const auto held = SendMessageW(timeline, TBM_GETPOS, 0, 0);
+        Check(held > first + (first - start), "holding Right advances by more than a single tap");
+        WaitFor([&] {
+            SendMessageW(pane, WM_KEYDOWN, VK_RIGHT, repeatedKeyDown);
+            return false;
+        }, 330);
+        Check(std::abs(SendMessageW(timeline, TBM_GETPOS, 0, 0) - held) <= 1,
+              "release cancels further seek input");
+
+        SendMessageW(pane, WM_KEYDOWN, VK_LEFT, 1);
+        WaitFor([&] {
+            SendMessageW(pane, WM_KEYDOWN, VK_LEFT, repeatedKeyDown);
+            return false;
+        }, 1050);
+        SendMessageW(pane, WM_KEYUP, VK_LEFT, 1);
+        WaitFor([] { return false; }, 300);
+        Check(SendMessageW(timeline, TBM_GETPOS, 0, 0) < held - 2 * (first - start),
+              "holding Left rewinds by more than a single tap");
+        Check(Text(playback) == L"播放", "seeking preserves paused playback");
+
         MSG fullscreen{};
         Check(Key(preview.Get(), pane, VK_RETURN) &&
               PeekMessageW(&fullscreen, pane, WM_APP + 1, WM_APP + 1, PM_REMOVE),

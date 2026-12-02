@@ -10,6 +10,7 @@
 #include <string>
 #include <memory>
 #include "Av1PreviewCompatibility.h"
+#include "PreviewKeyboard.h"
 
 // {8EBA39E2-E4AE-4C0D-9C3B-5F1D8A7E2B4C}
 DEFINE_GUID(CLSID_WebViewVideoPreviewHandler,
@@ -77,6 +78,9 @@ private:
     bool m_trackingMouse = false;
     bool m_spaceKeyHandled = false;
     ULONGLONG m_keyboardRelayUntil = 0;
+    PreviewKeyboard::SeekRepeat m_seekRepeat;
+    UINT m_relaySeekKey = 0;
+    ULONGLONG m_relayRepeatAfter = 0;
     std::wstring m_lastDirectory;
     std::wstring m_playerMedia;
     std::wstring m_unsupportedMessage;
@@ -111,8 +115,9 @@ private:
     bool IsPlayerWindow(HWND window) const;
     bool HasPlayerFocus() const;
     bool IsPlayerKey(UINT key) const;
+    void ResetSeekKeys();
     bool HandlePlayerKeyMessage(UINT message, UINT key, bool repeated);
-    void RunPlayerKey(UINT key);
+    void RunPlayerKey(UINT key, bool repeated = false);
     void ConnectPlayerEvents();
     void LoadSettings();
     void LoadVideoIntoWebView();

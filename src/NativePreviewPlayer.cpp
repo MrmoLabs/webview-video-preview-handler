@@ -412,7 +412,10 @@ void NativePreviewPlayer::Seek(double seconds)
 {
     if (!m_ready || !std::isfinite(seconds)) return;
     const double duration = m_engine->GetDuration();
-    if (std::isfinite(duration) && duration > 0.0) m_engine->SetCurrentTime(std::clamp(seconds, 0.0, duration));
+    if (std::isfinite(duration) && duration > 0.0) {
+        const double target = std::clamp(seconds, 0.0, duration);
+        if (target != m_engine->GetCurrentTime()) m_engine->SetCurrentTime(target);
+    }
 }
 
 void NativePreviewPlayer::SeekBy(double seconds)

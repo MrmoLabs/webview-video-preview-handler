@@ -46,6 +46,13 @@ bool IsDown(int key)
     return GetAsyncKeyState(key) < 0;
 }
 
+bool PostKey(const PlayerTarget& target, UINT key, LPARAM tag)
+{
+    const auto current = FocusedPlayer();
+    return current.window == target.window && current.owner == target.owner &&
+           PostMessageW(target.window, PreviewKeyboard::RelayMessage, key, tag);
+}
+
 void RelayKeys(const std::wstring& previewHost)
 {
     constexpr std::array Keys{ VK_LEFT, VK_RIGHT, VK_SPACE, VK_RETURN, VK_ESCAPE };
@@ -54,6 +61,7 @@ void RelayKeys(const std::wstring& previewHost)
     PlayerTarget previous{};
     bool verified = false;
     ULONGLONG nextKeepAlive = 0;
+    PreviewKeyboard::SeekRepeat seek;
 
     for (;;) {
         const auto target = FocusedPlayer();
@@ -61,6 +69,7 @@ void RelayKeys(const std::wstring& previewHost)
         if (changed) {
             verified = target.owner && IsPreviewHost(target.owner, previewHost);
             nextKeepAlive = 0;
+            seek.Release();
         }
 
         if (verified) {
@@ -72,16 +81,24 @@ void RelayKeys(const std::wstring& previewHost)
 
             bool modified = false;
             for (const int key : Modifiers) modified |= IsDown(key);
+            const bool opposed = IsDown(VK_LEFT) && IsDown(VK_RIGHT);
+            if (modified || opposed) seek.Release();
+
             for (size_t i = 0; i < Keys.size(); ++i) {
                 const int key = Keys[i];
                 const bool down = (key != VK_ESCAPE || target.fullscreen) && IsDown(key);
-                if (down && !held[i] && !modified && !changed) {
-                    const auto current = FocusedPlayer();
-                    if (current.window == target.window && current.owner == target.owner) {
-                        PostMessageW(target.window, PreviewKeyboard::RelayMessage, key, PreviewKeyboard::RelayTag);
-                    }
+                const bool direction = PreviewKeyboard::IsSeekKey(key);
+                if (direction && !down) seek.Release(key);
+                if (down && !held[i] && !modified && !changed && (!direction || !opposed)) {
+                    const bool posted = PostKey(target, key, PreviewKeyboard::RelayTag);
+                    if (posted && direction) seek.Press(key, now);
                 }
                 held[i] = down;
+            }
+
+            const UINT repeatKey = seek.Key();
+            if (seek.Due(repeatKey, now) && IsDown(repeatKey)) {
+                PostKey(target, repeatKey, PreviewKeyboard::RelayRepeatTag);
             }
         }
         previous = target;
