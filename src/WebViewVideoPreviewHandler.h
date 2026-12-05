@@ -84,6 +84,7 @@ private:
     std::wstring m_lastDirectory;
     std::wstring m_playerMedia;
     std::wstring m_unsupportedMessage;
+    std::wstring m_missingVideoMessage;
     uint64_t m_mediaSequence = 0;
     std::unique_ptr<NativePreviewPlayer> m_nativePlayer;
     Av1ColorOverride m_av1Color;

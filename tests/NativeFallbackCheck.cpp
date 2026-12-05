@@ -110,8 +110,8 @@ bool Key(IPreviewHandler* preview, HWND target, UINT key)
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 4) {
-        std::cerr << "Usage: NativeFallbackCheck.exe <candidate DLL> <MP4V video> <H.264 video>\n";
+    if (argc != 4 && argc != 5) {
+        std::cerr << "Usage: NativeFallbackCheck.exe <candidate DLL> <MP4V video> <H.264 video> [<audio-only MP4>]\n";
         return 2;
     }
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 2;
@@ -220,6 +220,12 @@ int wmain(int argc, wchar_t** argv)
         OpenPreview(preview.Get(), host, argv[3]);
         WaitFor([] { return false; }, 1200);
         Check(NativePanel(pane) == nullptr, "compatible replacement video stays on WebView2");
+        if (argc == 5) {
+            Check(SUCCEEDED(preview->Unload()), "unload compatible video");
+            OpenPreview(preview.Get(), host, argv[4]);
+            WaitFor([] { return false; }, 1200);
+            Check(NativePanel(pane) == nullptr, "an MP4 with only audio does not trigger native video fallback");
+        }
         result = 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

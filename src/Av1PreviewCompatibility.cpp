@@ -34,21 +34,21 @@ struct Box
     uint32_t type;
 };
 
-class Mp4ColorReader
+class Mp4PreviewReader
 {
 public:
-    explicit Mp4ColorReader(const std::filesystem::path& path) : m_file(path, std::ios::binary | std::ios::ate)
+    explicit Mp4PreviewReader(const std::filesystem::path& path) : m_file(path, std::ios::binary | std::ios::ate)
     {
     }
 
-    Av1ColorOverride Read()
+    Mp4PreviewInfo Read()
     {
         if (!m_file) return {};
         const auto size = m_file.tellg();
         if (size < 8) return {};
-        m_color.fileSize = static_cast<uint64_t>(size);
-        FindSampleDescriptions(0, m_color.fileSize, 0);
-        return std::move(m_color);
+        m_info.av1Color.fileSize = static_cast<uint64_t>(size);
+        FindSampleDescriptions(0, m_info.av1Color.fileSize, 0);
+        return std::move(m_info);
     }
 
 private:
@@ -104,7 +104,9 @@ private:
         Box sample{};
         for (; entries && offset < container.end && ReadBox(offset, container.end, sample); --entries, offset = sample.end) {
             constexpr uint64_t visualSampleHeader = 78;
-            if (sample.type != Type('a','v','0','1') || sample.end - sample.payload < visualSampleHeader) continue;
+            if (sample.end - sample.payload < visualSampleHeader) continue;
+            if (sample.type == Type('m','p','4','v')) m_info.hasMpeg4Part2Video = true;
+            if (sample.type != Type('a','v','0','1')) continue;
             Box child{};
             for (auto at = sample.payload + visualSampleHeader; at < sample.end && ReadBox(at, sample.end, child);
                  at = child.end) {
@@ -114,7 +116,7 @@ private:
                 // BT.709 transfer and matrix with the reserved primaries value 0.
                 if (ReadBigEndian(color, 4) == Type('n','c','l','x') && ReadBigEndian(color + 4, 2) == 0 &&
                     ReadBigEndian(color + 6, 2) == 1 && ReadBigEndian(color + 8, 2) == 1) {
-                    m_color.primariesOffsets.push_back(child.payload + 5);
+                    m_info.av1Color.primariesOffsets.push_back(child.payload + 5);
                 }
             }
         }
@@ -122,7 +124,7 @@ private:
 
     std::ifstream m_file;
     size_t m_boxBudget = 16384;
-    Av1ColorOverride m_color;
+    Mp4PreviewInfo m_info;
 };
 
 struct ByteRange
@@ -257,12 +259,12 @@ HRESULT Respond(ICoreWebView2Environment* environment, ICoreWebView2WebResourceR
 }
 }
 
-Av1ColorOverride FindAv1ColorOverride(const std::filesystem::path& path)
+Mp4PreviewInfo InspectMp4ForPreview(const std::filesystem::path& path)
 {
     const auto extension = path.extension().wstring();
     if (_wcsicmp(extension.c_str(), L".mp4") != 0 && _wcsicmp(extension.c_str(), L".m4v") != 0 &&
         _wcsicmp(extension.c_str(), L".mov") != 0) return {};
-    return Mp4ColorReader(path).Read();
+    return Mp4PreviewReader(path).Read();
 }
 
 HRESULT ServeAv1PreviewResource(ICoreWebView2Environment* environment,

@@ -11,7 +11,13 @@ struct Av1ColorOverride
     std::vector<uint64_t> primariesOffsets;
 };
 
-Av1ColorOverride FindAv1ColorOverride(const std::filesystem::path& path);
+struct Mp4PreviewInfo
+{
+    Av1ColorOverride av1Color;
+    bool hasMpeg4Part2Video = false;
+};
+
+Mp4PreviewInfo InspectMp4ForPreview(const std::filesystem::path& path);
 
 HRESULT ServeAv1PreviewResource(ICoreWebView2Environment* environment,
                                 ICoreWebView2WebResourceRequestedEventArgs* args,

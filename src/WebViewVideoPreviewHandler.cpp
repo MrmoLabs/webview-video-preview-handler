@@ -119,6 +119,7 @@ IFACEMETHODIMP WebViewVideoPreviewHandler::Unload()
     ResetSeekKeys();
     m_playerMedia.clear();
     m_unsupportedMessage.clear();
+    m_missingVideoMessage.clear();
     m_av1ResourceUrl.clear();
     m_av1Color = {};
     if (m_controller) {
@@ -368,13 +369,15 @@ void WebViewVideoPreviewHandler::LoadVideoIntoWebView()
             CreateFallbackWindow(L"Filename contains invalid characters.");
             return;
         }
-        m_av1Color = m_av1RequestsIntercepted ? FindAv1ColorOverride(path) : Av1ColorOverride{};
+        auto mp4 = InspectMp4ForPreview(path);
+        m_av1Color = m_av1RequestsIntercepted ? std::move(mp4.av1Color) : Av1ColorOverride{};
         m_av1ResourceUrl.clear();
         if (!m_av1Color.primariesOffsets.empty()) {
             m_av1ResourceUrl = L"http://preview-av1.local/" + std::to_wstring(++m_av1ResourceSequence) + L".mp4";
         }
         const auto mediaId = std::to_wstring(++m_mediaSequence);
         m_unsupportedMessage = L"media-unsupported:" + mediaId;
+        m_missingVideoMessage = mp4.hasMpeg4Part2Video ? L"media-without-picture:" + mediaId : std::wstring{};
         m_playerMedia = (m_av1ResourceUrl.empty() ? L"http://preview.local/" + encodedFilename : m_av1ResourceUrl) +
                         L"\n" + mediaId + L"\n" + ReadVideoSubtitle(FindVideoSubtitle(path));
         const bool sameFolder = directory == m_lastDirectory;
@@ -495,6 +498,7 @@ void WebViewVideoPreviewHandler::MarkPlayerKeyboardWindow(HWND window, HWND prev
 void WebViewVideoPreviewHandler::StartNativeFallback()
 {
     m_unsupportedMessage.clear();
+    m_missingVideoMessage.clear();
     const HWND parent = m_hwndFullscreen ? m_hwndFullscreen : m_hwndPreview;
     if (!parent || m_filePath.empty() || m_nativePlayer || !m_controller) return;
 
@@ -910,7 +914,8 @@ void WebViewVideoPreviewHandler::ConnectPlayerEvents()
                         FocusClickedPlayer();
                     } else if (!m_nativePlayer && wcscmp(message, L"toggle-fullscreen") == 0) {
                         RunPlayerKey(VK_RETURN);
-                    } else if (!m_unsupportedMessage.empty() && m_unsupportedMessage == message) {
+                    } else if ((!m_unsupportedMessage.empty() && m_unsupportedMessage == message) ||
+                               (!m_missingVideoMessage.empty() && m_missingVideoMessage == message)) {
                         StartNativeFallback();
                     }
                 }

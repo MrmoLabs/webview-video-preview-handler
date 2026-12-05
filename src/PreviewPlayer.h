@@ -11,6 +11,13 @@ player.addEventListener('error', () => {
     }
 });
 
+player.addEventListener('loadeddata', () => {
+    // Audio can become playable even when the browser did not open the video track.
+    if (mediaId && player.videoWidth === 0 && player.videoHeight === 0) {
+        window.chrome.webview.postMessage('media-without-picture:' + mediaId);
+    }
+});
+
 function setSubtitles(source) {
     if (subtitleTrack) {
         subtitleTrack.mode = 'hidden';
