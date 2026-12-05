@@ -2,7 +2,7 @@
 
 在 Windows 文件资源管理器的右侧预览窗格播放视频。打开预览窗格（`Alt+P`），然后选中视频。
 
-- 支持注册 `.mp4`、`.m4v`、`.mkv`、`.mov`、`.webm`、`.3gp` 和 `.3g2`。常见编码由 WebView2 播放。遇到 WebView2 不支持的编码（例如部分使用 MPEG-4 Part 2 的旧 MP4），会尝试用 Windows Media Foundation 直接播放原文件。
+- 支持注册 `.mp4`、`.m4v`、`.mkv`、`.mov`、`.webm`、`.3gp`、`.3g2` 和 `.avi`。常见编码由 WebView2 播放。遇到 WebView2 不支持的编码（例如部分使用 MPEG-4 Part 2 的旧 MP4），会尝试用 Windows Media Foundation 直接播放原文件。
 - 两种播放器都支持自动播放、进度条和全屏。WebView2 播放时可显示同目录的外置 SRT 字幕，优先按视频文件名匹配，也支持剧名和集数一致的字幕。
 - 单击视频画面切换播放和暂停。预览获得焦点时，短按左右方向键跳转 5 秒，长按连续快进或快退，空格切换播放和暂停，回车切换全屏，Esc 退出全屏。
 

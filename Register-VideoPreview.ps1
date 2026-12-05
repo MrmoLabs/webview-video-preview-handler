@@ -10,6 +10,8 @@ $dll = Join-Path $PSScriptRoot 'bin\WebViewVideoPreview.dll'
 $classKey = "Software\Classes\CLSID\$handler"
 $serverKey = "$classKey\InprocServer32"
 $extensions = '.mp4', '.m4v', '.mkv', '.mov', '.webm', '.3gp', '.3g2'
+$optionalExtensions = @('.avi')
+$extensions += $optionalExtensions
 $listKey = 'Software\Microsoft\Windows\CurrentVersion\PreviewHandlers'
 $registry = [Microsoft.Win32.Registry]::CurrentUser
 
@@ -51,15 +53,22 @@ if ($Uninstall) {
     if ($effectiveServer -and $effectiveServer -ne $dll) {
         throw 'The preview handler class is already registered to another DLL. No values were changed.'
     }
-    foreach ($extension in $extensions) {
+    $availableExtensions = foreach ($extension in $extensions) {
+        $conflict = $false
         $associations = $extension, (Read-RegistryValue $classes $extension), "SystemFileAssociations\$extension"
         foreach ($association in $associations) {
             if (!$association) { continue }
             $existing = Read-RegistryValue $classes "$association\shellex\$previewInterface"
             if ($existing -and $existing -ne $handler) {
-                throw "A different preview handler is already registered for $extension. No values were changed."
+                if ($extension -notin $optionalExtensions) {
+                    throw "A different preview handler is already registered for $extension. No values were changed."
+                }
+                Write-Warning "Keeping the existing preview handler for $extension."
+                $conflict = $true
+                break
             }
         }
+        if (!$conflict) { $extension }
     }
 
     Write-RegistryValue $classKey '' $name
@@ -67,7 +76,7 @@ if ($Uninstall) {
     Write-RegistryValue $serverKey '' $dll
     Write-RegistryValue $serverKey 'ThreadingModel' 'Apartment'
     Write-RegistryValue $listKey $handler $name
-    foreach ($extension in $extensions) {
+    foreach ($extension in $availableExtensions) {
         Write-RegistryValue "Software\Classes\$extension\shellex\$previewInterface" '' $handler
     }
 }
